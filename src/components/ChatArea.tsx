@@ -1,0 +1,455 @@
+import React, { useState, useRef, useEffect } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import { Send, User, Bot, Trash2, Paperclip, X, FileText, Loader2 } from 'lucide-react';
+import type { Message } from '../services/openrouter';
+import 'katex/dist/katex.min.css';
+
+interface ChatAreaProps {
+  messages: Message[];
+  onSendMessage: (text: string) => void;
+  isLoading: boolean;
+  onClearChat: () => void;
+  onFilesSelect: (files: FileList) => void;
+  attachedFiles: Array<{ name: string; isExtracting: boolean }>;
+  onRemoveFile: (index: number) => void;
+  isExtracting: boolean;
+  analysisProgress: { current: number; total: number; isAnalyzing: boolean };
+}
+
+export const ChatArea: React.FC<ChatAreaProps> = ({ 
+  messages, 
+  onSendMessage, 
+  isLoading, 
+  onClearChat,
+  onFilesSelect,
+  attachedFiles,
+  onRemoveFile,
+  isExtracting,
+  analysisProgress
+}) => {
+  const [input, setInput] = useState('');
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages, isLoading, analysisProgress.isAnalyzing]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if ((input.trim() || attachedFiles.length > 0) && !isLoading && !isExtracting && !analysisProgress.isAnalyzing) {
+      onSendMessage(input.trim());
+      setInput('');
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit(e);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      onFilesSelect(files);
+      // Reset input so the same file can be re-selected if removed
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  return (
+    <div className="chat-area">
+      <div className="chat-header">
+        <h2>Conversation</h2>
+        <button className="icon-button" onClick={onClearChat} title="Clear conversation">
+          <Trash2 size={18} />
+        </button>
+      </div>
+
+      <div className="messages-container">
+        {messages.length === 0 && (
+          <div className="empty-state">
+            <Bot size={48} className="empty-icon" />
+            <h3>Welcome to Academic GPT</h3>
+            <p>Select a prompt from the sidebar, upload up to 20 documents, or start typing to begin.</p>
+          </div>
+        )}
+        {messages.map((msg, i) => (
+          <div key={i} className={`message-row ${msg.role}`}>
+            <div className="message-avatar">
+              {msg.role === 'user' ? <User size={20} /> : <Bot size={20} />}
+            </div>
+            <div className="message-content">
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm, remarkMath]}
+                rehypePlugins={[rehypeKatex]}
+                components={{
+                  table: ({node, ...props}) => (
+                    <div className="table-wrapper">
+                      <table {...props} />
+                    </div>
+                  ),
+                  code({node, inline, className, children, ...props}: any) {
+                    return (
+                      <code className={className} {...props}>
+                        {children}
+                      </code>
+                    )
+                  }
+                }}
+              >
+                {msg.content}
+              </ReactMarkdown>
+            </div>
+          </div>
+        ))}
+        {analysisProgress.isAnalyzing && (
+          <div className="message-row assistant analysis">
+            <div className="message-avatar">
+              <Bot size={20} />
+            </div>
+            <div className="message-content">
+              <div className="analysis-status">
+                <Loader2 className="spin" size={16} />
+                <span>Understanding Loop: Analyzing document {analysisProgress.current} of {analysisProgress.total}...</span>
+              </div>
+            </div>
+          </div>
+        )}
+        {isLoading && !analysisProgress.isAnalyzing && (
+          <div className="message-row assistant loading">
+            <div className="message-avatar">
+              <Bot size={20} />
+            </div>
+            <div className="message-content">
+              <div className="typing-indicator">
+                <span></span><span></span><span></span>
+              </div>
+            </div>
+          </div>
+        )}
+        <div ref={messagesEndRef} />
+      </div>
+
+      <div className="input-container">
+        <div className="input-form-wrapper">
+          {attachedFiles.length > 0 && (
+            <div className="attachments-list">
+              {attachedFiles.map((file, idx) => (
+                <div key={`${file.name}-${idx}`} className="attachment-pill">
+                  <FileText size={12} />
+                  <span className="file-name">{file.name}</span>
+                  {file.isExtracting ? (
+                    <Loader2 className="spin" size={12} />
+                  ) : (
+                    <button className="remove-file" onClick={() => onRemoveFile(idx)}>
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <form onSubmit={handleSubmit} className="input-form">
+            <button 
+              type="button" 
+              className="attachment-button" 
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isLoading || isExtracting || analysisProgress.isAnalyzing || attachedFiles.length >= 20}
+              title={attachedFiles.length >= 20 ? "Limit of 20 files reached" : "Attach documents"}
+            >
+              <Paperclip size={18} />
+            </button>
+            <input 
+              type="file" 
+              ref={fileInputRef} 
+              style={{ display: 'none' }} 
+              onChange={handleFileChange}
+              accept=".pdf,.docx,.txt,.md"
+              multiple
+            />
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={analysisProgress.isAnalyzing ? "Deep Analysis in progress..." : "Ask a question about your documents..."}
+              rows={1}
+              disabled={isLoading || analysisProgress.isAnalyzing}
+            />
+            <button type="submit" disabled={(!input.trim() && attachedFiles.length === 0) || isLoading || isExtracting || analysisProgress.isAnalyzing} className="send-button">
+              <Send size={18} />
+            </button>
+          </form>
+        </div>
+        <p className="input-hint">Press Enter to send, Shift+Enter for new line</p>
+      </div>
+
+      <style>{`
+        .chat-area {
+          flex: 1;
+          display: flex;
+          flex-direction: column;
+          background: #343541;
+          height: 100vh;
+          position: relative;
+        }
+        .chat-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 0.75rem 1.5rem;
+          background: #343541;
+          border-bottom: 1px solid rgba(0,0,0,0.1);
+          color: white;
+        }
+        .chat-header h2 {
+          font-size: 1rem;
+          margin: 0;
+        }
+        .messages-container {
+          flex: 1;
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+        }
+        .empty-state {
+          flex: 1;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          color: #8e8ea0;
+          padding: 2rem;
+          text-align: center;
+        }
+        .empty-icon {
+          margin-bottom: 1rem;
+          opacity: 0.5;
+        }
+        .message-row {
+          display: flex;
+          gap: 1.5rem;
+          padding: 1.5rem;
+          border-bottom: 1px solid rgba(0,0,0,0.1);
+        }
+        .message-row.user {
+          background: #343541;
+        }
+        .message-row.assistant {
+          background: #444654;
+        }
+        .message-avatar {
+          width: 30px;
+          height: 30px;
+          border-radius: 4px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: #10a37f;
+          color: white;
+          flex-shrink: 0;
+        }
+        .message-row.user .message-avatar {
+          background: #5436da;
+        }
+        .message-content {
+          flex: 1;
+          color: #d1d1d6;
+          line-height: 1.6;
+          font-size: 1rem;
+          overflow-x: auto;
+        }
+        .message-content p {
+          margin-bottom: 1rem;
+        }
+        .message-content p:last-child {
+          margin-bottom: 0;
+        }
+        .table-wrapper {
+          overflow-x: auto;
+          margin: 1rem 0;
+        }
+        table {
+          border-collapse: collapse;
+          width: 100%;
+          border: 1px solid #4d4d4f;
+        }
+        th, td {
+          border: 1px solid #4d4d4f;
+          padding: 8px 12px;
+          text-align: left;
+        }
+        th {
+          background: rgba(255,255,255,0.05);
+        }
+        .analysis-status {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          color: #c084fc;
+          font-weight: 500;
+        }
+        .input-container {
+          padding: 1.5rem;
+          background: linear-gradient(180deg, rgba(52,53,65,0) 0%, #343541 50%);
+        }
+        .input-form-wrapper {
+          max-width: 800px;
+          margin: 0 auto;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .attachments-list {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          max-height: 100px;
+          overflow-y: auto;
+          padding: 4px;
+        }
+        .attachment-pill {
+          background: #40414f;
+          border: 1px solid #4d4d4f;
+          border-radius: 6px;
+          padding: 3px 8px;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          color: #d1d1d6;
+          font-size: 0.75rem;
+        }
+        .file-name {
+          max-width: 120px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .remove-file {
+          background: transparent;
+          border: none;
+          color: #8e8ea0;
+          cursor: pointer;
+          padding: 2px;
+          display: flex;
+          align-items: center;
+        }
+        .remove-file:hover {
+          color: white;
+        }
+        .input-form {
+          position: relative;
+          background: #40414f;
+          border-radius: 12px;
+          box-shadow: 0 0 15px rgba(0,0,0,0.1);
+          border: 1px solid rgba(0,0,0,0.1);
+          padding: 8px;
+          display: flex;
+          align-items: flex-end;
+          gap: 4px;
+        }
+        .attachment-button {
+          background: transparent;
+          border: none;
+          color: #8e8ea0;
+          cursor: pointer;
+          padding: 6px;
+          border-radius: 6px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .attachment-button:hover:not(:disabled) {
+          color: white;
+          background: rgba(255,255,255,0.05);
+        }
+        .attachment-button:disabled {
+          opacity: 0.5;
+          cursor: default;
+        }
+        textarea {
+          flex: 1;
+          background: transparent;
+          border: none;
+          color: white;
+          padding: 8px 4px;
+          resize: none;
+          font-family: inherit;
+          font-size: 1rem;
+          max-height: 200px;
+          outline: none;
+        }
+        .send-button {
+          background: #10a37f;
+          color: white;
+          border: none;
+          border-radius: 6px;
+          padding: 6px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          transition: background 0.2s;
+        }
+        .send-button:disabled {
+          background: transparent;
+          color: #4d4d4f;
+          cursor: default;
+        }
+        .input-hint {
+          text-align: center;
+          font-size: 0.75rem;
+          color: #8e8ea0;
+          margin-top: 0.75rem;
+        }
+        .icon-button {
+          background: transparent;
+          border: none;
+          color: #8e8ea0;
+          cursor: pointer;
+          padding: 4px;
+          border-radius: 4px;
+        }
+        .icon-button:hover {
+          color: white;
+          background: rgba(255,255,255,0.1);
+        }
+        .typing-indicator {
+          display: flex;
+          gap: 4px;
+          align-items: center;
+          height: 24px;
+        }
+        .typing-indicator span {
+          width: 6px;
+          height: 6px;
+          background: #8e8ea0;
+          border-radius: 50%;
+          display: inline-block;
+          animation: bounce 1.4s infinite ease-in-out both;
+        }
+        .typing-indicator span:nth-child(1) { animation-delay: -0.32s; }
+        .typing-indicator span:nth-child(2) { animation-delay: -0.16s; }
+        @keyframes bounce {
+          0%, 80%, 100% { transform: scale(0); }
+          40% { transform: scale(1.0); }
+        }
+        .spin {
+          animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+          to { transform: rotate(360deg); }
+        }
+      `}</style>
+    </div>
+  );
+};
