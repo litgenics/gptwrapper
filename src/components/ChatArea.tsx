@@ -16,7 +16,7 @@ interface ChatAreaProps {
   attachedFiles: Array<{ name: string; isExtracting: boolean; type?: 'text' | 'image' }>;
   onRemoveFile: (index: number) => void;
   isExtracting: boolean;
-  analysisProgress: { current: number; total: number; isAnalyzing: boolean };
+  analysisProgress: { current: number; total: number; isAnalyzing: boolean; stage?: 'extracting' | 'indexing' };
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({ 
@@ -158,7 +158,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <div className="message-content">
               <div className="analysis-status">
                 <Loader2 className="spin" size={16} />
-                <span>Understanding Loop: Analyzing document {analysisProgress.current} of {analysisProgress.total}...</span>
+                <span>
+                  {analysisProgress.stage === 'extracting' 
+                    ? `Extracting text: ${analysisProgress.current} of ${analysisProgress.total}...`
+                    : `Indexing documents: ${analysisProgress.current} of ${analysisProgress.total}...`}
+                </span>
               </div>
             </div>
           </div>

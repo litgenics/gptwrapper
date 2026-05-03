@@ -3,10 +3,12 @@ import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import type { Prompt } from './data/prompts';
-import { streamChatCompletion, createChatCompletion } from './services/openrouter';
+import { streamChatCompletion } from './services/openrouter';
 import type { Message, MessageContentPart } from './services/openrouter';
 import { extractTextFromFile } from './services/fileExtractor';
 import type { ExtractedFile } from './services/fileExtractor';
+import { createEmbeddings } from './services/embeddings';
+import { globalVectorStore } from './services/vectorStore';
 import './App.css';
 
 function App() {
@@ -18,7 +20,7 @@ function App() {
   // Multi-file state
   const [attachedFiles, setAttachedFiles] = useState<ExtractedFile[]>([]);
   const [isExtracting, setIsExtracting] = useState(false);
-  const [analysisProgress, setAnalysisProgress] = useState({ current: 0, total: 0, isAnalyzing: false });
+  const [analysisProgress, setAnalysisProgress] = useState({ current: 0, total: 0, isAnalyzing: false, stage: 'extracting' });
 
   // Default model - gpt-4o-mini supports vision
   const MODEL = 'openai/gpt-4o-mini';
@@ -39,10 +41,12 @@ function App() {
     setActivePrompt(null);
     setMessages([]);
     setAttachedFiles([]);
-    setAnalysisProgress({ current: 0, total: 0, isAnalyzing: false });
+    globalVectorStore.clear();
+    setAnalysisProgress({ current: 0, total: 0, isAnalyzing: false, stage: 'extracting' });
   };
 
   const handleFilesSelect = async (files: FileList | File[]) => {
+    if (!apiKey) return;
     setIsExtracting(true);
     const newFiles: ExtractedFile[] = [];
     const remainingSlots = 20 - attachedFiles.length;
@@ -52,7 +56,11 @@ function App() {
       alert(`Limit of 20 files reached. Only the first ${remainingSlots} files were added.`);
     }
 
-    for (const file of filesToProcess) {
+    setAnalysisProgress({ current: 0, total: filesToProcess.length, isAnalyzing: true, stage: 'extracting' });
+
+    for (let i = 0; i < filesToProcess.length; i++) {
+      const file = filesToProcess[i];
+      setAnalysisProgress(prev => ({ ...prev, current: i + 1 }));
       try {
         const extracted = await extractTextFromFile(file);
         newFiles.push(extracted);
@@ -62,11 +70,37 @@ function App() {
       }
     }
 
+    // Embedding Stage
+    const textFiles = newFiles.filter(f => f.type === 'text' && f.chunks && f.chunks.length > 0);
+    if (textFiles.length > 0) {
+      setAnalysisProgress({ current: 0, total: textFiles.length, isAnalyzing: true, stage: 'indexing' });
+      
+      for (let i = 0; i < textFiles.length; i++) {
+        setAnalysisProgress(prev => ({ ...prev, current: i + 1 }));
+        const file = textFiles[i];
+        try {
+          const embeddings = await createEmbeddings(apiKey, file.chunks!);
+          const entries = file.chunks!.map((chunk, idx) => ({
+            id: `${file.name}-${idx}`,
+            vector: embeddings[idx],
+            text: chunk,
+            fileName: file.name
+          }));
+          globalVectorStore.addEntries(entries);
+        } catch (error) {
+          console.error(`Error indexing ${file.name}:`, error);
+        }
+      }
+    }
+
     setAttachedFiles(prev => [...prev, ...newFiles]);
     setIsExtracting(false);
+    setAnalysisProgress(prev => ({ ...prev, isAnalyzing: false }));
   };
 
   const handleRemoveFile = (index: number) => {
+    // Note: In a real app, we'd remove from globalVectorStore too.
+    // For this prototype, we'll keep it simple or clear everything on reset.
     setAttachedFiles(prev => prev.filter((_, i) => i !== index));
   };
 
@@ -74,53 +108,31 @@ function App() {
     if (!apiKey) return;
 
     setIsLoading(true);
-    const summaries: string[] = [];
     const textFiles = attachedFiles.filter(f => f.type === 'text');
     const imageFiles = attachedFiles.filter(f => f.type === 'image');
 
-    // Phase 1: Understanding Loop (Individual Document Analysis) - Only for text
-    if (textFiles.length > 0) {
-      setAnalysisProgress({ current: 0, total: textFiles.length, isAnalyzing: true });
-      
-      for (let i = 0; i < textFiles.length; i++) {
-        setAnalysisProgress(prev => ({ ...prev, current: i + 1 }));
-        const file = textFiles[i];
+    // RAG Phase: Search for relevant chunks
+    let contextualInfo = '';
+    if (globalVectorStore.getEntries().length > 0) {
+      try {
+        const queryVector = await createEmbeddings(apiKey, text || 'summarize');
+        const relevantChunks = globalVectorStore.search(queryVector[0], 10);
         
-        try {
-          const analysisPrompt = `Analyze and summarize the following document, extracting key findings, methodologies, and concepts relevant to this academic context. 
-          
-          Document Name: ${file.name}
-          
-          Content:
-          ${file.content?.slice(0, 50000)}
-          
-          User Request Context: ${text || (activePrompt ? activePrompt.name : 'General academic analysis')}`;
-
-          const response = await createChatCompletion(apiKey, {
-            model: MODEL,
-            messages: [{ role: 'user', content: analysisPrompt }],
-            stream: false
-          });
-          
-          const data = await response.json();
-          const summary = data.choices?.[0]?.message?.content || `[Failed to analyze ${file.name}]`;
-          summaries.push(`--- SUMMARY OF ${file.name} ---\n${summary}`);
-        } catch (error) {
-          console.error(`Error analyzing ${file.name}:`, error);
-          summaries.push(`--- ERROR ANALYZING ${file.name} ---\nCould not process this document.`);
+        if (relevantChunks.length > 0) {
+          contextualInfo = "\n\n--- RELEVANT CONTEXT FROM DOCUMENTS ---\n" + 
+            relevantChunks.map(c => `[From ${c.fileName}]: ${c.text}`).join('\n\n');
         }
+      } catch (error) {
+        console.error('RAG Search failed:', error);
       }
-      setAnalysisProgress(prev => ({ ...prev, isAnalyzing: false }));
     }
 
-    // Phase 2: Synthesis & Response (Vision Supported)
+    // Synthesis & Response (Vision Supported)
     let finalPromptText = text;
-    if (summaries.length > 0) {
-      finalPromptText = `Based on the following ${summaries.length} document summaries, please address the user's request. 
-      Ensure your response is comprehensive and synthesizes information from all relevant documents.
+    if (contextualInfo) {
+      finalPromptText = `Use the provided context to answer the user's request. If the answer is not in the context, use your general knowledge but prioritize the context.
       
-      --- DOCUMENT SUMMARIES ---
-      ${summaries.join('\n\n')}
+      ${contextualInfo}
       
       --- USER REQUEST ---
       ${text || 'Please provide a comprehensive synthesis and analysis of these documents.'}`;
@@ -163,7 +175,9 @@ function App() {
 
     const updatedMessagesForApi = [...messages, apiMessage];
     setMessages(prev => [...prev, uiMessage]);
-    setAttachedFiles([]); // Clear after sending
+    
+    // We'll keep attached files for now so the user can keep chatting with them
+    // setAttachedFiles([]); 
 
     try {
       let assistantContent = '';
@@ -187,7 +201,7 @@ function App() {
       alert(error instanceof Error ? error.message : 'An error occurred');
     } finally {
       setIsLoading(false);
-      setAnalysisProgress({ current: 0, total: 0, isAnalyzing: false });
+      setAnalysisProgress(prev => ({ ...prev, isAnalyzing: false }));
     }
   };
 

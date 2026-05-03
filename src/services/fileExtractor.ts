@@ -9,23 +9,64 @@ export interface ExtractedFile {
   content?: string;
   base64?: string;
   type: 'text' | 'image';
+  chunks?: string[];
+}
+
+export function chunkText(text: string, chunkSize: number = 1000, overlap: number = 200): string[] {
+  if (!text) return [];
+  
+  const chunks: string[] = [];
+  let startIndex = 0;
+
+  while (startIndex < text.length) {
+    let endIndex = startIndex + chunkSize;
+    
+    // If not at the end of text, try to find a natural break point (newline or period)
+    if (endIndex < text.length) {
+      const lastNewline = text.lastIndexOf('\n', endIndex);
+      const lastPeriod = text.lastIndexOf('. ', endIndex);
+      
+      const breakPoint = Math.max(lastNewline, lastPeriod);
+      
+      // Only break if the break point is within a reasonable distance from the end of the chunk
+      if (breakPoint > startIndex + (chunkSize * 0.5)) {
+        endIndex = breakPoint + 1;
+      }
+    }
+
+    chunks.push(text.substring(startIndex, endIndex).trim());
+    startIndex = endIndex - overlap;
+    
+    // Ensure we don't get stuck in an infinite loop
+    if (startIndex >= text.length || endIndex >= text.length) break;
+  }
+
+  return chunks.filter(c => c.length > 0);
 }
 
 export async function extractTextFromFile(file: File): Promise<ExtractedFile> {
   const fileType = file.type;
   const fileName = file.name;
 
+  let result: ExtractedFile;
+
   if (fileType.startsWith('image/')) {
-    return { name: fileName, type: 'image', base64: await readImageAsBase64(file) };
+    result = { name: fileName, type: 'image', base64: await readImageAsBase64(file) };
   } else if (fileType === 'application/pdf' || fileName.endsWith('.pdf')) {
-    return { name: fileName, type: 'text', content: await extractTextFromPDF(file) };
+    result = { name: fileName, type: 'text', content: await extractTextFromPDF(file) };
   } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || fileName.endsWith('.docx')) {
-    return { name: fileName, type: 'text', content: await extractTextFromDOCX(file) };
+    result = { name: fileName, type: 'text', content: await extractTextFromDOCX(file) };
   } else if (fileType === 'text/plain' || fileType === 'text/markdown' || fileName.endsWith('.txt') || fileName.endsWith('.md')) {
-    return { name: fileName, type: 'text', content: await extractTextFromTXT(file) };
+    result = { name: fileName, type: 'text', content: await extractTextFromTXT(file) };
   } else {
     throw new Error('Unsupported file type. Please upload a PDF, DOCX, TXT, MD, or an Image.');
   }
+
+  if (result.type === 'text' && result.content) {
+    result.chunks = chunkText(result.content);
+  }
+
+  return result;
 }
 
 async function readImageAsBase64(file: File): Promise<string> {
