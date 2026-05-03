@@ -4,7 +4,7 @@ import { ChatArea } from './components/ChatArea';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import type { Prompt } from './data/prompts';
 import { streamChatCompletion, createChatCompletion } from './services/openrouter';
-import type { Message } from './services/openrouter';
+import type { Message, MessageContentPart } from './services/openrouter';
 import { extractTextFromFile } from './services/fileExtractor';
 import type { ExtractedFile } from './services/fileExtractor';
 import './App.css';
@@ -20,7 +20,7 @@ function App() {
   const [isExtracting, setIsExtracting] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState({ current: 0, total: 0, isAnalyzing: false });
 
-  // Default model
+  // Default model - gpt-4o-mini supports vision
   const MODEL = 'openai/gpt-4o-mini';
 
   const handleSaveKey = (key: string) => {
@@ -42,7 +42,7 @@ function App() {
     setAnalysisProgress({ current: 0, total: 0, isAnalyzing: false });
   };
 
-  const handleFilesSelect = async (files: FileList) => {
+  const handleFilesSelect = async (files: FileList | File[]) => {
     setIsExtracting(true);
     const newFiles: ExtractedFile[] = [];
     const remainingSlots = 20 - attachedFiles.length;
@@ -75,14 +75,16 @@ function App() {
 
     setIsLoading(true);
     const summaries: string[] = [];
+    const textFiles = attachedFiles.filter(f => f.type === 'text');
+    const imageFiles = attachedFiles.filter(f => f.type === 'image');
 
-    // Phase 1: Understanding Loop (Individual Document Analysis)
-    if (attachedFiles.length > 0) {
-      setAnalysisProgress({ current: 0, total: attachedFiles.length, isAnalyzing: true });
+    // Phase 1: Understanding Loop (Individual Document Analysis) - Only for text
+    if (textFiles.length > 0) {
+      setAnalysisProgress({ current: 0, total: textFiles.length, isAnalyzing: true });
       
-      for (let i = 0; i < attachedFiles.length; i++) {
+      for (let i = 0; i < textFiles.length; i++) {
         setAnalysisProgress(prev => ({ ...prev, current: i + 1 }));
-        const file = attachedFiles[i];
+        const file = textFiles[i];
         
         try {
           const analysisPrompt = `Analyze and summarize the following document, extracting key findings, methodologies, and concepts relevant to this academic context. 
@@ -90,7 +92,7 @@ function App() {
           Document Name: ${file.name}
           
           Content:
-          ${file.content.slice(0, 50000)} // Basic truncation for safety, though 4o-mini has large context
+          ${file.content?.slice(0, 50000)}
           
           User Request Context: ${text || (activePrompt ? activePrompt.name : 'General academic analysis')}`;
 
@@ -111,10 +113,10 @@ function App() {
       setAnalysisProgress(prev => ({ ...prev, isAnalyzing: false }));
     }
 
-    // Phase 2: Synthesis & Response
-    let finalPrompt = text;
+    // Phase 2: Synthesis & Response (Vision Supported)
+    let finalPromptText = text;
     if (summaries.length > 0) {
-      finalPrompt = `Based on the following ${summaries.length} document summaries, please address the user's request. 
+      finalPromptText = `Based on the following ${summaries.length} document summaries, please address the user's request. 
       Ensure your response is comprehensive and synthesizes information from all relevant documents.
       
       --- DOCUMENT SUMMARIES ---
@@ -124,14 +126,42 @@ function App() {
       ${text || 'Please provide a comprehensive synthesis and analysis of these documents.'}`;
     }
 
-    const uiMessage: Message = { 
-      role: 'user', 
-      content: attachedFiles.length > 0 
-        ? `📎 **${attachedFiles.length} documents** analyzed.\n\n${text}` 
-        : text 
-    };
+    // Construct Multi-modal content
+    const finalContent: MessageContentPart[] = [
+      { type: 'text', text: finalPromptText || (imageFiles.length > 0 ? 'Analyze these images.' : '') }
+    ];
 
-    const updatedMessagesForApi = [...messages, { role: 'user', content: finalPrompt } as Message];
+    imageFiles.forEach(img => {
+      if (img.base64) {
+        finalContent.push({
+          type: 'image_url',
+          image_url: { url: img.base64 }
+        });
+      }
+    });
+
+    const uiContent: MessageContentPart[] = [
+      { 
+        type: 'text', 
+        text: attachedFiles.length > 0 
+          ? `📎 **${attachedFiles.length} files** uploaded (${textFiles.length} docs, ${imageFiles.length} images).\n\n${text}` 
+          : text 
+      }
+    ];
+
+    imageFiles.forEach(img => {
+      if (img.base64) {
+        uiContent.push({
+          type: 'image_url',
+          image_url: { url: img.base64 }
+        });
+      }
+    });
+
+    const apiMessage: Message = { role: 'user', content: finalContent };
+    const uiMessage: Message = { role: 'user', content: uiContent };
+
+    const updatedMessagesForApi = [...messages, apiMessage];
     setMessages(prev => [...prev, uiMessage]);
     setAttachedFiles([]); // Clear after sending
 
@@ -186,7 +216,7 @@ function App() {
           isLoading={isLoading}
           onClearChat={handleClearChat}
           onFilesSelect={handleFilesSelect}
-          attachedFiles={attachedFiles.map(f => ({ name: f.name, isExtracting: false }))}
+          attachedFiles={attachedFiles.map(f => ({ name: f.name, isExtracting: false, type: f.type }))}
           onRemoveFile={handleRemoveFile}
           isExtracting={isExtracting}
           analysisProgress={analysisProgress}
